@@ -341,25 +341,41 @@ static int tsdu_blocks(p25_rx *rx)
     return f->ntsbk == P25_TSDU_TSBK_COUNT;
 }
 
-/* Packet Data Unit: a header block followed by data blocks. Trunking signalling (e.g. RFSS/NET/ADJ_STS_BCAST)
-   is often sent on the control channel as PDU data blocks, not as a TSDU. Each block is 96 bits after trellis
-   coding, the same as a TSBK, so they are decoded with p25_tsbk_decode() and stored into f->tsbk[]; the caller
-   picks the opcode it knows. The header block is decoded too: its opcode (Format + SAP) is not one of these. */
+/* Packet Data Unit: a header block followed by Blocks To Follow data blocks. Trunking signalling (e.g.
+   RFSS/NET/ADJ_STS_BCAST) is sent on the control channel as PDU data blocks, not as a TSDU. Only the header has a
+   per-block CCITT CRC; the data blocks have none (the packet ends with a CRC-32), so the count comes from the
+   header's Blocks To Follow (octet 6, low 7 bits) and exactly that many data blocks are read — reading a fixed three
+   would take in the next data unit's sync and NID. Each block is 96 bits after trellis coding, decoded with
+   p25_tsbk_decode(): the header into tsbk[0], the data blocks after it; the caller checks the packet CRC-32. */
 static int pdu_blocks(p25_rx *rx)
 {
     p25_frame *f = &rx->frame;
-    while ((f->ntsbk < P25_TSDU_TSBK_COUNT) && (rx->nd >= NID_DIBITS + (f->ntsbk + 1) * P25_TSBK_DIBITS)) {
-        p25_tsbk *t = &f->tsbk[f->ntsbk];
-        int metric = p25_tsbk_decode(rx->d + NID_DIBITS + f->ntsbk * P25_TSBK_DIBITS, t);
-        f->ntsbk++;
+    if (f->ntsbk == 0) {
+        // the header comes first
+        if (rx->nd < NID_DIBITS + P25_TSBK_DIBITS) {
+            return 0;
+        }
+        p25_tsbk *t = &f->tsbk[0];
+        int metric = p25_tsbk_decode(rx->d + NID_DIBITS, t);
         if (metric > 0) {
             f->fec_errors += metric;
         }
-        if (t->ok && t->lb) {
-            return 1;
-        }
+        f->ntsbk = 1;
+        // Blocks To Follow (octet 6, low 7 bits); 0 while the header's CRC failed: no data block is read
+        f->pdu_blocks = t->ok ? (int)(t->bytes[6] & 0x7F) : 0;
     }
-    return f->ntsbk == P25_TSDU_TSBK_COUNT;
+    // the Blocks To Follow data blocks
+    while ((f->ntsbk < P25_TSDU_TSBK_COUNT) && (f->ntsbk <= f->pdu_blocks) &&
+           (rx->nd >= NID_DIBITS + (f->ntsbk + 1) * P25_TSBK_DIBITS)) {
+        p25_tsbk *t = &f->tsbk[f->ntsbk];
+        int metric = p25_tsbk_decode(rx->d + NID_DIBITS + f->ntsbk * P25_TSBK_DIBITS, t);
+        if (metric > 0) {
+            f->fec_errors += metric;
+        }
+        f->ntsbk++;
+    }
+    // all in when every Blocks To Follow data block is read, or the three-block limit is reached
+    return (f->ntsbk > f->pdu_blocks) || (f->ntsbk == P25_TSDU_TSBK_COUNT);
 }
 
 static void hunt(p25_rx *rx)
