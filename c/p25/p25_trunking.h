@@ -50,9 +50,11 @@ int p25_group_grant_matches_target(const p25_group_grant *grant, uint16_t target
    RFSS_STS_BCAST carries the RFSS/Site identity and the control-channel identifier; NET_STS_BCAST the WACN and
    system id; ADJ_STS_BCAST the neighbour site's RFSS/Site and downlink-channel identifier. */
 int p25_site_status(const p25_tsbk *block, p25_site_status_t *out);
-/* The same status broadcasts as Alternate Multi-Block Trunking Control (AMBTC), sent on a PDU with the opcode in the
-   header's last six bits (byte 7) and the site fields spread between the header and data block 0 (TIA-102.BAAA-A).
-   Returns the opcode, 0 otherwise. */
-int p25_ambtc_site(const uint8_t header[12], const uint8_t data[12], p25_site_status_t *out);
+/* The same status broadcasts as Alternate Multi-Block Trunking Control (AMBTC), sent on a PDU. The header (a decoded
+   block, whose ok is its CCITT CRC) carries the opcode in byte 7 and the packet format (0x17) / SAP (0x3D) in bytes
+   0 / 1; the site fields are spread between the header and the data blocks (TIA-102.BAAA-A). The packet CRC-32 over
+   all data blocks is checked (last 4 octets of the last block, MSB first; poly 0x04C11DB7, init 0, no reflection,
+   result inverted). Returns the opcode, 0 otherwise. */
+int p25_ambtc_site(const p25_tsbk *header, const p25_tsbk *data, int data_blocks, p25_site_status_t *out);
 
 #endif

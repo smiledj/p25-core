@@ -528,16 +528,45 @@ static int check_site_status(void)
     return 0;
 }
 
-/* AMBTC (Alternate Multi-Block Trunking Control): the status broadcasts arrive on a PDU, the opcode in the header's
-   byte 7. A real ADJ_STS_BCAST from the control channel (the header bytes as the radio decoded them). */
+/* The AMBTC packet CRC-32 (over the data blocks, poly 0x04C11DB7, init 0, no reflection, result inverted), as the
+   test makes it into the last 4 octets of the last data block. */
+static uint32_t ambtc_crc32_test(const uint8_t *data, int length)
+{
+    uint32_t crc = 0;
+    for (int i = 0; i < length; i++) {
+        crc ^= (uint32_t)data[i] << 24;
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc << 1) ^ ((crc & 0x80000000) ? 0x04C11DB7 : 0);
+        }
+    }
+    return crc ^ 0xFFFFFFFF;
+}
+
+/* AMBTC (Alternate Multi-Block Trunking Control): the status broadcasts arrive on a PDU. Only the header has a CCITT
+   CRC (its ok); the format 0x17 / SAP 0x3D pick a trunking-control AMBTC, and the packet CRC-32 over the data blocks
+   is checked, so a data packet or a damaged block whose byte 7 is 0x3A-0x3C is not taken for a site. */
 static int check_ambtc(void)
 {
     p25_site_status_t s;
-    const uint8_t header[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3C, 0x02, 0x14, 0xF8, 0xAC};
-    const uint8_t data[12] = {0x21, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    p25_tsbk header, data;
 
-    /* ADJ_STS_BCAST (opcode 0x3C): RFSS 2, Site 0x14 (20), system 0x202, downlink channel id 2 / number 0x162 */
-    if (p25_ambtc_site(header, data, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
+    memset(&header, 0, sizeof(header));
+    header.ok = 1;
+    /* ADJ_STS_BCAST: format 0x17 / SAP 0x3D, opcode 0x3C in byte 7, RFSS 2 / Site 0x14 in bytes 8/9, system 0x202 */
+    memcpy(header.bytes, (const uint8_t[]){0x17, 0x3D, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3C, 0x02, 0x14, 0x00, 0x00},
+           12);
+
+    memset(&data, 0, sizeof(data));
+    /* the downlink channel id 2 / number 0x162 in data block 0's first octets, then the packet CRC-32 */
+    data.bytes[0] = 0x21;
+    data.bytes[1] = 0x62;
+    uint32_t crc = ambtc_crc32_test(data.bytes, 8);
+    data.bytes[8] = (uint8_t)(crc >> 24);
+    data.bytes[9] = (uint8_t)(crc >> 16);
+    data.bytes[10] = (uint8_t)(crc >> 8);
+    data.bytes[11] = (uint8_t)crc;
+
+    if (p25_ambtc_site(&header, &data, 1, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
         s.system_id != 0x202 || s.channel_id != 0x2 || s.channel_number != 0x162) {
         printf("AMBTC ADJ_STS_BCAST: rfss %u site %u sys %03X ch %u/%u\n", s.rfss, s.site, s.system_id,
                s.channel_id, s.channel_number);
@@ -545,29 +574,66 @@ static int check_ambtc(void)
     }
 
     /* RFSS_STS_BCAST (opcode 0x3A): RFSS / Site / channel in data block 0 */
-    const uint8_t rhdr[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3A, 0x00, 0x00, 0x00, 0x00};
-    const uint8_t rdata[12] = {0x02, 0x16, 0x21, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    if (p25_ambtc_site(rhdr, rdata, &s) != 0x3A || s.rfss != 0x02 || s.site != 0x16 ||
+    p25_tsbk rhdr, rdata;
+    memset(&rhdr, 0, sizeof(rhdr));
+    rhdr.ok = 1;
+    memcpy(rhdr.bytes, (const uint8_t[]){0x17, 0x3D, 0x00, 0x00, 0x32, 0x02, 0x91, 0x3A, 0x00, 0x00, 0x00, 0x00}, 12);
+    memset(&rdata, 0, sizeof(rdata));
+    rdata.bytes[0] = 0x02; /* RFSS */
+    rdata.bytes[1] = 0x16; /* Site */
+    rdata.bytes[2] = 0x21; /* channel id 2 + number 0x162 high nibble */
+    rdata.bytes[3] = 0x62;
+    crc = ambtc_crc32_test(rdata.bytes, 8);
+    rdata.bytes[8] = (uint8_t)(crc >> 24);
+    rdata.bytes[9] = (uint8_t)(crc >> 16);
+    rdata.bytes[10] = (uint8_t)(crc >> 8);
+    rdata.bytes[11] = (uint8_t)crc;
+    if (p25_ambtc_site(&rhdr, &rdata, 1, &s) != 0x3A || s.rfss != 0x02 || s.site != 0x16 ||
         s.channel_id != 0x2 || s.channel_number != 0x162) {
-        printf("AMBTC RFSS_STS_BCAST: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id,
-               s.channel_number);
+        printf("AMBTC RFSS_STS_BCAST: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id, s.channel_number);
         return 1;
     }
 
-    /* An unknown opcode in the header's byte 7 is rejected. */
-    const uint8_t uhdr[12] = {0x37, 0xFD, 0x00, 0x00, 0x32, 0x02, 0x91, 0x00, 0x00, 0x00, 0x00, 0x00};
-    if (p25_ambtc_site(uhdr, data, &s) != 0) {
+    /* A bad header CRC, a wrong format / SAP, a bad packet CRC, or an unknown opcode are all rejected. */
+    p25_tsbk bad = header;
+    bad.ok = 0;
+    if (p25_ambtc_site(&bad, &data, 1, &s) != 0) {
+        printf("AMBTC: bad header CRC accepted\n");
+        return 1;
+    }
+    bad = header;
+    bad.bytes[0] = 0x03; /* a Response packet, not AMBTC */
+    if (p25_ambtc_site(&bad, &data, 1, &s) != 0) {
+        printf("AMBTC: non-AMBTC format accepted\n");
+        return 1;
+    }
+    bad = header;
+    bad.bytes[1] = 0x00; /* not SAP 0x3D */
+    if (p25_ambtc_site(&bad, &data, 1, &s) != 0) {
+        printf("AMBTC: wrong SAP accepted\n");
+        return 1;
+    }
+    p25_tsbk badd = data;
+    badd.bytes[11] ^= 0xFF; /* the packet CRC broken */
+    if (p25_ambtc_site(&header, &badd, 1, &s) != 0) {
+        printf("AMBTC: bad packet CRC accepted\n");
+        return 1;
+    }
+    p25_tsbk uhdr = header;
+    uhdr.bytes[7] = 0x00; /* unknown opcode */
+    if (p25_ambtc_site(&uhdr, &data, 1, &s) != 0) {
         printf("AMBTC: unknown opcode accepted\n");
         return 1;
     }
 
-    printf("AMBTC: RFSS/NET/ADJ decoded from the PDU header + data block\n");
+    printf("AMBTC: RFSS/NET/ADJ decoded, the invalid packets rejected\n");
     return 0;
 }
 
-/* Trunking signalling (e.g. ADJ_STS_BCAST) is sent on the control channel as PDU data blocks, not TSDU.
-   A PDU is a header block (LB clear) followed by data blocks (the last has LB set); each block is a TSBK
-   after trellis coding. The receiver reads them into f->tsbk[] and the caller picks the opcode. */
+/* Trunking signalling (e.g. ADJ_STS_BCAST) is sent on the control channel as PDU data blocks, not TSDU. A PDU is a
+   header block (with a CCITT CRC) followed by Blocks To Follow data blocks (no per-block CRC; the packet ends with a
+   CRC-32). The receiver reads the header, takes the count from its octet 6, and reads exactly that many data blocks,
+   so a short PDU does not eat the next frame. */
 static int check_pdu(void)
 {
     uint8_t header[P25_TSBK_BYTES];
@@ -576,14 +642,26 @@ static int check_pdu(void)
     uint8_t air[400];
     int n = 0;
 
-    /* A header block: Format 0 (unconfirmed), SAP 0, LB clear (a data block follows). */
+    /* A header: format AMBTC (0x17) / SAP trunking control (0x3D), Blocks To Follow 1 (octet 6), opcode 0x3C, RFSS 2 /
+       Site 0x14. Its CCITT CRC is made by tsbk_crc(). */
     memset(header, 0, sizeof(header));
-    tsbk_crc(header); /* LB stays clear (byte 0 is 0) */
+    header[0] = 0x17;
+    header[1] = 0x3D;
+    header[6] = 0x01; // Blocks To Follow: one data block
+    header[7] = 0x3C; // opcode ADJ_STS_BCAST
+    header[8] = 0x02; // RFSS
+    header[9] = 0x14; // Site
+    tsbk_crc(header);
 
-    /* The data block is ADJ_STS_BCAST (0x3C), the last block (LB set). */
-    memcpy(block, tsbk_vectors[2], sizeof(block));
-    block[0] |= 0x80;
-    tsbk_crc(block);
+    /* The data block: no per-block CRC and no LB; its last 4 octets are the packet CRC-32 over its first 8. */
+    memset(block, 0, sizeof(block));
+    block[0] = 0x21; // channel id 2 + number 0x162 high nibble
+    block[1] = 0x62;
+    uint32_t crc = ambtc_crc32_test(block, 8);
+    block[8] = (uint8_t)(crc >> 24);
+    block[9] = (uint8_t)(crc >> 16);
+    block[10] = (uint8_t)(crc >> 8);
+    block[11] = (uint8_t)crc;
 
     encode_tsbk_test_vector(header, plain + 32);
     encode_tsbk_test_vector(block, plain + 32 + P25_TSBK_DIBITS);
@@ -609,9 +687,8 @@ static int check_pdu(void)
         if (duid == P25_DUID_PDU && !got_pdu) {
             got_pdu = 1;
             ntsbk = rx.frame.ntsbk;
-            /* the data block (index 1) is the ADJ_STS_BCAST; block 0 is the header */
-            ok = (ntsbk == 2) && rx.frame.tsbk[1].ok && rx.frame.tsbk[1].lb &&
-                 !memcmp(rx.frame.tsbk[1].bytes, block, sizeof(block));
+            /* the header is block 0, the data block is block 1; exactly the Blocks To Follow blocks are read */
+            ok = (ntsbk == 2) && rx.frame.tsbk[0].ok && !memcmp(rx.frame.tsbk[1].bytes, block, sizeof(block));
         }
     }
     if (!got_pdu || ntsbk != 2 || !ok) {
