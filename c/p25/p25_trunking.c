@@ -114,6 +114,7 @@ int p25_site_status(const p25_tsbk *block, p25_site_status_t *out)
         parse_site_channel((uint16_t)(((uint16_t)p[5] << 8) | p[6]), out);
         return 0x3B;
     case 0x3C: /* ADJ_STS_BCAST */
+        out->system_id = (uint16_t)(((p[1] & 0x0F) << 8) | p[2]);
         out->rfss = p[3];
         out->site = p[4];
         parse_site_channel((uint16_t)(((uint16_t)p[5] << 8) | p[6]), out);
@@ -150,8 +151,8 @@ int p25_ambtc_site(const p25_tsbk *header, const p25_tsbk *data, int data_blocks
     if ((header == NULL) || !header->ok || (data == NULL) || (data_blocks <= 0) || (out == NULL)) {
         return 0;
     }
-    // format AMBTC and SAP trunking control
-    if ((header->bytes[0] & 0x1F) != 0x17 || (header->bytes[1] & 0x3F) != 0x3D) {
+    // format AMBTC, SAP trunking control, and the standard's opcodes (octet 2, the MFID: a vendor's mean something else)
+    if ((header->bytes[0] & 0x1F) != 0x17 || (header->bytes[1] & 0x3F) != 0x3D || header->bytes[2] != 0) {
         return 0;
     }
     if (ambtc_crc32(data, data_blocks) !=

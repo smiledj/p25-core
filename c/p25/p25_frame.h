@@ -68,7 +68,7 @@ typedef struct {
     int nstatus;
     p25_tsbk tsbk[P25_TSDU_TSBK_COUNT];
     int ntsbk;
-    int pdu_blocks;        /* PDU: Blocks To Follow from the header (data blocks after it), -1 while unread */
+    int pdu_blocks;        /* PDU: Blocks To Follow from the header (data blocks after it); 0 with a bad CRC */
 } p25_frame;
 
 typedef struct {

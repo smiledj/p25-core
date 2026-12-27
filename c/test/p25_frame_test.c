@@ -470,12 +470,12 @@ static int check_site_status(void)
     block.mfid = 0;
     block.p = 0;
 
-    /* ADJ_STS_BCAST (0x3C): neighbour RFSS 0x02, site 0x14, downlink channel id 0x1 / number 0x234 */
+    /* ADJ_STS_BCAST (0x3C): neighbour system id 0x1A3, RFSS 0x02, site 0x14, downlink channel id 0x1 / number 0x234 */
     block.opcode = 0x3C;
-    memcpy(block.payload, (const uint8_t[]){0x00, 0x00, 0x00, 0x02, 0x14, 0x12, 0x34, 0x00}, 8);
-    if (p25_site_status(&block, &s) != 0x3C || s.rfss != 0x02 || s.site != 0x14 ||
+    memcpy(block.payload, (const uint8_t[]){0x00, 0x31, 0xA3, 0x02, 0x14, 0x12, 0x34, 0x00}, 8);
+    if (p25_site_status(&block, &s) != 0x3C || s.system_id != 0x1A3 || s.rfss != 0x02 || s.site != 0x14 ||
         s.channel_id != 0x1 || s.channel_number != 0x234) {
-        printf("ADJ_STS_BCAST parsing failed: rfss %u site %u ch %u/%u\n", s.rfss, s.site, s.channel_id,
+        printf("ADJ_STS_BCAST parsing failed: syid %03X rfss %u site %u ch %u/%u\n", s.system_id, s.rfss, s.site, s.channel_id,
                s.channel_number);
         return 1;
     }
@@ -594,7 +594,24 @@ static int check_ambtc(void)
         return 1;
     }
 
-    /* A bad header CRC, a wrong format / SAP, a bad packet CRC, or an unknown opcode are all rejected. */
+    /* NET_STS_BCAST (opcode 0x3B): WACN / channel in data block 0, the system id in the header */
+    p25_tsbk nhdr = rhdr, ndata;
+    nhdr.bytes[7] = 0x3B;
+    memset(&ndata, 0, sizeof(ndata));
+    memcpy(ndata.bytes, (const uint8_t[]){0xBE, 0xEE, 0xF0, 0x21, 0x62}, 5); /* WACN 0xBEEEF, channel 2 / 0x162 */
+    crc = ambtc_crc32_test(ndata.bytes, 8);
+    ndata.bytes[8] = (uint8_t)(crc >> 24);
+    ndata.bytes[9] = (uint8_t)(crc >> 16);
+    ndata.bytes[10] = (uint8_t)(crc >> 8);
+    ndata.bytes[11] = (uint8_t)crc;
+    if (p25_ambtc_site(&nhdr, &ndata, 1, &s) != 0x3B || s.wacn != 0xBEEEF || s.system_id != 0x202 ||
+        s.channel_id != 0x2 || s.channel_number != 0x162) {
+        printf("AMBTC NET_STS_BCAST: wacn %05lX sys %03X ch %u/%u\n", (unsigned long)s.wacn, s.system_id, s.channel_id,
+               s.channel_number);
+        return 1;
+    }
+
+    /* A bad header CRC, a wrong format / SAP, a vendor MFID, a bad packet CRC, or an unknown opcode are all rejected. */
     p25_tsbk bad = header;
     bad.ok = 0;
     if (p25_ambtc_site(&bad, &data, 1, &s) != 0) {
@@ -611,6 +628,12 @@ static int check_ambtc(void)
     bad.bytes[1] = 0x00; /* not SAP 0x3D */
     if (p25_ambtc_site(&bad, &data, 1, &s) != 0) {
         printf("AMBTC: wrong SAP accepted\n");
+        return 1;
+    }
+    bad = header;
+    bad.bytes[2] = 0x90; /* a vendor's opcode */
+    if (p25_ambtc_site(&bad, &data, 1, &s) != 0) {
+        printf("AMBTC: vendor MFID accepted\n");
         return 1;
     }
     p25_tsbk badd = data;
@@ -681,9 +704,10 @@ static int check_pdu(void)
 
     p25_rx rx;
     p25_rx_init(&rx, P25_NAC_ANY);
-    int got_pdu = 0, ntsbk = -1, ok = 0;
+    int got_pdu = 0, got_tdu = 0, ntsbk = -1, ok = 0;
     for (int i = 0; i < n; i++) {
         int duid = p25_rx_dibit(&rx, air[i]);
+        got_tdu |= got_pdu && (duid == P25_DUID_TDU);
         if (duid == P25_DUID_PDU && !got_pdu) {
             got_pdu = 1;
             ntsbk = rx.frame.ntsbk;
@@ -696,7 +720,11 @@ static int check_pdu(void)
                ok ? "ok" : "BAD");
         return 1;
     }
-    printf("PDU (header + ADJ_STS_BCAST): both blocks read, the neighbour site decoded\n");
+    if (!got_tdu) {
+        printf("PDU: the TDU right after it lost\n");
+        return 1;
+    }
+    printf("PDU (header + ADJ_STS_BCAST): both blocks read, the TDU after it received\n");
     return 0;
 }
 

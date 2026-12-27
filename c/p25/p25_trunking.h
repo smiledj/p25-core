@@ -28,7 +28,7 @@ typedef struct {
 
 /* An RFSS / network / adjacent-site status broadcast (standard TSBK, MFID 0x00), used for multisite following. */
 typedef struct {
-    uint16_t system_id;     /* 12 bits; RFSS_STS_BCAST / NET_STS_BCAST */
+    uint16_t system_id;     /* 12 bits */
     uint32_t wacn;          /* 20 bits; NET_STS_BCAST only (0 elsewhere) */
     uint8_t rfss;           /* RFSS id */
     uint8_t site;           /* Site id */
@@ -48,13 +48,13 @@ int p25_group_grants(const p25_tsbk *block, p25_group_grant grants[2]);
 int p25_group_grant_matches_target(const p25_group_grant *grant, uint16_t target_group_id);
 /* Parses RFSS_STS_BCAST (0x3A), NET_STS_BCAST (0x3B) and ADJ_STS_BCAST (0x3C); returns the opcode, 0 otherwise.
    RFSS_STS_BCAST carries the RFSS/Site identity and the control-channel identifier; NET_STS_BCAST the WACN and
-   system id; ADJ_STS_BCAST the neighbour site's RFSS/Site and downlink-channel identifier. */
+   system id; ADJ_STS_BCAST the neighbour site's system id, RFSS/Site and downlink-channel identifier. */
 int p25_site_status(const p25_tsbk *block, p25_site_status_t *out);
 /* The same status broadcasts as Alternate Multi-Block Trunking Control (AMBTC), sent on a PDU. The header (a decoded
    block, whose ok is its CCITT CRC) carries the opcode in byte 7 and the packet format (0x17) / SAP (0x3D) in bytes
-   0 / 1; the site fields are spread between the header and the data blocks (TIA-102.BAAA-A). The packet CRC-32 over
-   all data blocks is checked (last 4 octets of the last block, MSB first; poly 0x04C11DB7, init 0, no reflection,
-   result inverted). Returns the opcode, 0 otherwise. */
+   0 / 1, the MFID (0: standard) in byte 2; the site fields are spread between the header and the data blocks
+   (TIA-102.BAAA-A). The packet CRC-32 over all data blocks is checked (last 4 octets of the last block, MSB first;
+   poly 0x04C11DB7, init 0, no reflection, result inverted). Returns the opcode, 0 otherwise. */
 int p25_ambtc_site(const p25_tsbk *header, const p25_tsbk *data, int data_blocks, p25_site_status_t *out);
 
 #endif
